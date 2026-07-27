@@ -7,19 +7,21 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    anthropic_api_key: str = ""
+    nvidia_api_key: str = ""
+    # Optional for self-hosted NIMs. Leave empty to use NVIDIA's hosted API Catalog.
+    nvidia_base_url: str = ""
     # Default to local SQLite so the module runs without Postgres in dev.
     database_url: str = "sqlite:///./verifier.db"
 
-    interviewer_model: str = "claude-opus-4-8"
-    evaluator_model: str = "claude-opus-4-8"
-    # Voice turns are latency-bound, not reasoning-bound. Opus 4.8's adaptive
-    # thinking puts 6-18s of silence before the first spoken word, which wrecks
-    # a live call; a faster model answers in ~1-2s and conducting a
-    # conversational interview does not need the extra depth. Grading still
-    # uses evaluator_model, so scoring quality is untouched.
+    # Nemotron Nano v2 is a hybrid-reasoning model: the evaluator lets it think
+    # (better rubric grading), while the interviewer prepends /no_think to keep
+    # question turns fast. See app/llm/client.without_reasoning.
+    interviewer_model: str = "nvidia/nvidia-nemotron-nano-9b-v2"
+    evaluator_model: str = "nvidia/nvidia-nemotron-nano-9b-v2"
+    # Voice turns are latency-bound, not reasoning-bound. Keep this on a small
+    # hosted/free NVIDIA model by default so the spoken interview starts quickly.
     # Set VOICE_INTERVIEWER_MODEL to interviewer_model's value to opt out.
-    voice_interviewer_model: str = "claude-sonnet-5"
+    voice_interviewer_model: str = "nvidia/nvidia-nemotron-nano-9b-v2"
 
     default_duration_minutes: int = 15
     min_questions: int = 4

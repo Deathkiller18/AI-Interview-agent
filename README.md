@@ -13,7 +13,7 @@ A **standalone conversational assessment module**. Given a `user_id` + `skill_na
 | Layer | Tech |
 |---|---|
 | Backend | Python 3.12+, FastAPI, SQLAlchemy 2 |
-| LLM | LangChain + `langchain-anthropic` (Claude Opus 4.8 by default) |
+| LLM | LangChain + `langchain-nvidia-ai-endpoints` (NVIDIA NIM, Llama 3.1 8B by default) |
 | Database | PostgreSQL (falls back to SQLite for local dev if `DATABASE_URL` unset) |
 | Frontend | React 18 + Tailwind CSS 4 + Vite |
 | Voice | Browser-native Web Speech API (`SpeechRecognition` + `speechSynthesis`) — **no API key, no cost, no audio leaves the browser** |
@@ -27,7 +27,7 @@ cd backend
 python -m venv .venv
 .venv/Scripts/activate          # Windows  (source .venv/bin/activate on Unix)
 pip install -r requirements.txt
-copy .env.example .env          # then set ANTHROPIC_API_KEY (and DATABASE_URL for Postgres)
+copy .env.example .env          # then set NVIDIA_API_KEY (and DATABASE_URL for Postgres)
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -59,7 +59,7 @@ Browser                                    Backend
            │ interim captions (instant, no network)
            │ 1.3s silence ⇒ turn is final
            └──── {"type":"user_turn"} ──▶  persist answer, timer + max-Q check
-                                           Claude astream()
+                                           NVIDIA NIM astream()
            ◀── {"reply_chunk":"…"} ────── sentence splitter
   speechSynthesis speaks sentence 1
            ◀── {"reply_chunk":"…"} ──────
@@ -85,20 +85,11 @@ Browser                                    Backend
 
 Time-to-first-*word* is the whole game on a call. A pause that reads as "thinking" in a chat window reads as "the line dropped" out loud, and the candidate starts talking over it.
 
-Current Claude models run **adaptive thinking when the `thinking` parameter is omitted**, and their thinking blocks stream with empty text — so the browser receives nothing at all for several seconds before the first spoken word. Measured on this project's gateway:
+The backend uses NVIDIA NIM through `ChatNVIDIA`. By default, text, voice, and evaluation all use `nvidia/nvidia-nemotron-nano-9b-v2` on the hosted API Catalog. You can point `INTERVIEWER_MODEL`, `VOICE_INTERVIEWER_MODEL`, and `EVALUATOR_MODEL` at any chat model your NVIDIA key can access.
 
-| Voice-turn config | TTFT |
-|---|---|
-| `claude-opus-4-8`, thinking left adaptive | 6.5–18 s |
-| `claude-sonnet-5`, thinking left adaptive | ~6 s |
-| `claude-sonnet-5`, `thinking: disabled` + `effort: low` | **2.3–4.3 s** |
+Nemotron is a *hybrid-reasoning* model: it emits a chain of thought before answering unless the system prompt opens with `/no_think`. That reasoning is returned in `additional_kwargs`, so it never corrupts the reply — but it costs time-to-first-token, which on the voice path is dead air. So `client.without_reasoning()` disables it for interviewer turns (streaming TTFT ~0.7s instead of ~5s) and leaves it on for the evaluator, where the transcript is already over and grading quality is what matters. The check is on the model id, so swapping in a non-Nemotron model is a no-op rather than a stray `/no_think` in its prompt.
 
-So `make_llm(..., low_latency=True)` sends `thinking={"type": "disabled"}` and `reasoning_effort="low"` (langchain maps the latter to `output_config.effort`), and voice turns run on `VOICE_INTERVIEWER_MODEL` rather than `INTERVIEWER_MODEL`. Picking the next interview question needs no deep reasoning; **grading is untouched** — the evaluator still runs on `EVALUATOR_MODEL` with thinking on, so scores are unaffected.
-
-Two things this had to survive:
-
-- **Not every model accepts `thinking: disabled`.** Opus 4.8 returns a 400 telling you to use adaptive or explicitly-enabled thinking. The client learns that from the first rejection, remembers it process-wide, and retries without the flag — so pointing `VOICE_INTERVIEWER_MODEL` at such a model degrades to a slower call instead of a broken one.
-- **The upstream API is not perfectly reliable.** It intermittently returns a gateway 5xx or a stream with no chunks at all. Because the candidate's answer is committed *before* generation starts, a bare error would leave them mid-conversation with no question and no way forward, so `run_turn` retries generation up to 3× — but **only while nothing has been spoken yet**, since a sentence already played cannot be un-played. After that point the partial reply is kept and persisted instead. `retry_test.py` pins down that boundary.
+The upstream API is not perfectly reliable. It can intermittently return a gateway 5xx or a stream with no chunks at all. Because the candidate's answer is committed *before* generation starts, a bare error would leave them mid-conversation with no question and no way forward, so `run_turn` retries generation up to 3 times, but only while nothing has been spoken yet. After that point the partial reply is kept and persisted instead. `retry_test.py` pins down that boundary.
 
 `ttft_bench.py` re-measures TTFT against the live API.
 
@@ -265,11 +256,12 @@ Parent site                    Skills Verifier                 User's browser
 
 | Var | Default | Purpose |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | — | Required for LLM calls |
+| `NVIDIA_API_KEY` | — | Required for LLM calls |
+| `NVIDIA_BASE_URL` | — | Optional self-hosted NIM base URL; leave empty for NVIDIA's hosted API Catalog |
 | `DATABASE_URL` | `sqlite:///./verifier.db` | Postgres URL in production |
-| `INTERVIEWER_MODEL` | `claude-opus-4-8` | Conversational interviewer model (text chat) |
-| `VOICE_INTERVIEWER_MODEL` | `claude-sonnet-5` | Interviewer model for **voice** turns — latency-bound, see [Latency](#latency-why-the-voice-path-is-configured-differently). Set to `INTERVIEWER_MODEL`'s value to opt out |
-| `EVALUATOR_MODEL` | `claude-opus-4-8` | Structured-output evaluator model (grading — never the voice model) |
+| `INTERVIEWER_MODEL` | `nvidia/nvidia-nemotron-nano-9b-v2` | Conversational interviewer model (text chat) |
+| `VOICE_INTERVIEWER_MODEL` | `nvidia/nvidia-nemotron-nano-9b-v2` | Interviewer model for **voice** turns |
+| `EVALUATOR_MODEL` | `nvidia/nvidia-nemotron-nano-9b-v2` | Evaluator model for grading |
 | `DEFAULT_DURATION_MINUTES` | `15` | Session length if not passed |
 | `MIN_QUESTIONS` / `MAX_QUESTIONS` | `4` / `12` | Bounds on interviewer question count |
 | `VERIFICATION_THRESHOLD` | `70` | Score at/above which `verified: true` |
@@ -286,7 +278,7 @@ backend/
     schemas.py         # API request/response models (the contract)
     seed.py            # sample "Python Programming" skill + rubric
     llm/
-      client.py        # ChatAnthropic factory
+      client.py        # ChatNVIDIA factory
       interviewer.py   # conversational chain (topics only, [SUFFICIENT] signal)
                        #   + astream_next_question() for voice, + MarkerGuard
       evaluator.py     # strict structured-output chain (full rubric)
@@ -338,5 +330,4 @@ cd ../frontend && node src/voice/textMatch.test.mjs   # echo-guard logic
 - No parent-system signature verification yet (payload shape validation only).
 - CORS is `*` for dev — restrict to the parent site's origin before deploying.
 - **Voice is Chrome/Edge/Safari only**, and browser TTS voice quality varies by OS — it is noticeably more synthetic than a paid provider. This is the trade-off for zero cost and zero keys.
-- `stream_usage=False` is set on the streaming interviewer LLM to dodge an upstream bug: `langchain-anthropic` (through 1.5.2) crashes on the final `message_delta` event with `'dict' object has no attribute 'model_dump'` when paired with `anthropic` 0.120. See the comment in `llm/client.py`; revert once fixed upstream.
 - The text-chat path still uses single-shot REST responses; only voice streams.

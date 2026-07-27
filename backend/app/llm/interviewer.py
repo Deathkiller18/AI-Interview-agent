@@ -16,11 +16,7 @@ from collections.abc import AsyncIterator
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from ..config import get_settings
-from .client import (
-    is_disabled_thinking_rejection,
-    make_llm,
-    remember_no_disabled_thinking,
-)
+from .client import make_llm, without_reasoning
 
 SUFFICIENT_MARKER = "[SUFFICIENT]"
 
@@ -86,12 +82,17 @@ def build_interviewer_messages(
     history: list[dict],
     question_count: int,
     voice_mode: bool = False,
+    model: str = "",
 ) -> list:
     """history: list of {"role": "interviewer"|"candidate", "content": str}
 
     voice_mode adjusts only the *delivery* style (spoken, no markdown) — the
     topics probed and the ending rules are identical, so a voice interview and
     a text interview stay comparable for the evaluator.
+
+    model is used only to decide whether to switch the model's reasoning off:
+    asking the next question is not a reasoning-bound task, and the latency it
+    costs is paid by the candidate sitting in silence.
     """
     settings = get_settings()
     system = INTERVIEWER_SYSTEM_PROMPT.format(
@@ -104,7 +105,7 @@ def build_interviewer_messages(
     )
     if voice_mode:
         system += VOICE_MODE_INSTRUCTIONS
-    messages: list = [SystemMessage(content=system)]
+    messages: list = [SystemMessage(content=without_reasoning(system, model))]
     for msg in history:
         if msg["role"] == "interviewer":
             messages.append(AIMessage(content=msg["content"]))
@@ -122,11 +123,10 @@ def _interviewer_model(voice_mode: bool) -> str:
 def generate_opening_question(
     skill_name: str, rubric: dict, voice_mode: bool = False
 ) -> str:
-    llm = make_llm(
-        _interviewer_model(voice_mode), max_tokens=8000, low_latency=voice_mode
-    )
+    model = _interviewer_model(voice_mode)
+    llm = make_llm(model, max_tokens=8000, low_latency=voice_mode)
     messages = build_interviewer_messages(
-        skill_name, rubric, history=[], question_count=0, voice_mode=voice_mode
+        skill_name, rubric, history=[], question_count=0, voice_mode=voice_mode, model=model
     )
     messages.append(
         HumanMessage(
@@ -145,8 +145,11 @@ def generate_next_question(
     question_count: int,
 ) -> tuple[str, bool]:
     """Returns (reply_text, has_enough_signal)."""
-    llm = make_llm(get_settings().interviewer_model, max_tokens=8000)
-    messages = build_interviewer_messages(skill_name, rubric, history, question_count)
+    model = get_settings().interviewer_model
+    llm = make_llm(model, max_tokens=8000)
+    messages = build_interviewer_messages(
+        skill_name, rubric, history, question_count, model=model
+    )
     response = llm.invoke(messages)
     text = _text(response)
     sufficient = SUFFICIENT_MARKER in text
@@ -197,30 +200,10 @@ class MarkerGuard:
 
 
 async def _astream_raw(model: str, messages: list, low_latency: bool) -> AsyncIterator:
-    """Stream from `model`, retrying once if it refuses to have thinking off.
-
-    Not every model accepts thinking={"type": "disabled"} -- Opus 4.8 answers
-    with a 400 telling you to use adaptive or explicitly-enabled thinking. That
-    400 arrives before any content, so dropping the flag and starting over
-    cannot duplicate text the candidate has already heard. We only retry while
-    nothing has been emitted, and only for that specific rejection.
-    """
-    for attempt in (1, 2):
-        llm = make_llm(
-            model, max_tokens=8000, stream_usage=False, low_latency=low_latency
-        )
-        emitted = False
-        try:
-            async for chunk in llm.astream(messages):
-                emitted = True
-                yield chunk
-            return
-        except Exception as exc:
-            if emitted or attempt == 2 or not is_disabled_thinking_rejection(exc):
-                raise
-            # Remembered process-wide, so this costs one 400 per model, not one
-            # per turn.
-            remember_no_disabled_thinking(model)
+    """Stream raw chunks from the configured NVIDIA NIM model."""
+    llm = make_llm(model, max_tokens=8000, stream_usage=False, low_latency=low_latency)
+    async for chunk in llm.astream(messages):
+        yield chunk
 
 
 async def astream_next_question(
@@ -236,14 +219,13 @@ async def astream_next_question(
     ("", sufficient) so the caller learns the ending signal even when the
     marker was the last thing in the stream.
     """
+    model = _interviewer_model(voice_mode)
     messages = build_interviewer_messages(
-        skill_name, rubric, history, question_count, voice_mode=voice_mode
+        skill_name, rubric, history, question_count, voice_mode=voice_mode, model=model
     )
     guard = MarkerGuard()
 
-    async for chunk in _astream_raw(
-        _interviewer_model(voice_mode), messages, low_latency=voice_mode
-    ):
+    async for chunk in _astream_raw(model, messages, low_latency=voice_mode):
         text = _text(chunk)
         if not text:
             continue
