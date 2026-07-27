@@ -49,7 +49,7 @@ def evaluate_transcript(skill_name: str, rubric: dict, transcript: list[dict]) -
     import json
 
     settings = get_settings()
-    llm = make_llm(settings.evaluator_model, max_tokens=4096)
+    llm = make_llm(settings.evaluator_model, max_tokens=16000)
     structured_llm = llm.with_structured_output(EvaluationOutput)
 
     transcript_text = "\n\n".join(

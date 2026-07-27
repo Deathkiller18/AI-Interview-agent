@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Base, SessionLocal, engine
-from .routers import sessions, skills
+from .routers import sessions, skills, voice_ws
 from .seed import seed_skills
 
 
@@ -36,6 +36,7 @@ app.add_middleware(
 
 app.include_router(sessions.router)
 app.include_router(skills.router)
+app.include_router(voice_ws.router)
 
 
 @app.get("/health")

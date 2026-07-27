@@ -10,6 +10,10 @@ class SessionStartRequest(BaseModel):
     user_id: str = Field(min_length=1, max_length=200)
     skill_name: str = Field(min_length=1, max_length=200)
     duration_minutes: int | None = Field(default=None, ge=1, le=120)
+    # Optional, backward-compatible: when true the opening question is phrased
+    # to be SPOKEN (no markdown/code blocks). Existing callers that omit it get
+    # exactly the previous text-chat behaviour.
+    voice: bool = False
 
 
 class SessionStartResponse(BaseModel):

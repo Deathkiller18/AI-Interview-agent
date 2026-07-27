@@ -31,7 +31,11 @@ def transcript_of(session: models.InterviewSession) -> list[dict]:
 
 
 def start_session(
-    db: DbSession, user_id: str, skill: models.Skill, duration_minutes: int
+    db: DbSession,
+    user_id: str,
+    skill: models.Skill,
+    duration_minutes: int,
+    voice: bool = False,
 ) -> tuple[models.InterviewSession, str]:
     """Create a session and generate the opening question."""
     session = models.InterviewSession(
@@ -45,7 +49,7 @@ def start_session(
     db.add(session)
     db.flush()  # get session.id
 
-    opening = generate_opening_question(skill.name, skill.rubric)
+    opening = generate_opening_question(skill.name, skill.rubric, voice_mode=voice)
     db.add(
         models.ConversationLog(
             session_id=session.id, seq=0, role="interviewer", content=opening
@@ -56,18 +60,18 @@ def start_session(
     return session, opening
 
 
-def handle_candidate_message(
+# --- Turn steps -------------------------------------------------------------
+# A turn is: append candidate message -> precheck -> ask the LLM -> persist.
+# These are exposed as separate steps because the streaming (voice/WebSocket)
+# path needs to run the LLM *between* them, emitting sentences as they arrive.
+# handle_candidate_message() below composes them for the blocking REST path, so
+# both transports share one implementation of the timer and ending rules.
+
+
+def append_candidate_message(
     db: DbSession, session: models.InterviewSession, message: str
-) -> dict:
-    """Append candidate reply; either ask next question or end + evaluate.
-
-    Timer is enforced HERE, server-side: if the deadline passed, the candidate
-    message is still logged (it was typed within the UI window) and the session
-    is closed and evaluated as-is.
-    """
-    settings = get_settings()
-    skill = session.skill
-
+) -> int:
+    """Log the candidate's answer. Returns the seq it was written at."""
     next_seq = len(session.messages)
     db.add(
         models.ConversationLog(
@@ -76,28 +80,44 @@ def handle_candidate_message(
     )
     db.flush()
     db.refresh(session)
+    return next_seq
+
+
+def precheck_turn(db: DbSession, session: models.InterviewSession) -> dict | None:
+    """Decide whether the interview should end before asking anything else.
+
+    Returns an end-outcome dict, or None to carry on and ask a question.
+    Timer is enforced HERE, server-side: if the deadline passed, the candidate
+    message is still logged (it was typed within the UI window) and the session
+    is closed and evaluated as-is.
+    """
+    settings = get_settings()
 
     # --- server-side time check ---
     if is_expired(session):
         _finalize(db, session, end_reason="time_up")
-        return {
-            "reply": None,
-            "ended": True,
-            "end_reason": "time_up",
-        }
+        return {"reply": None, "ended": True, "end_reason": "time_up"}
 
     # --- max question guard ---
     if session.question_count >= settings.max_questions:
         _finalize(db, session, end_reason="enough_signal")
         return {"reply": None, "ended": True, "end_reason": "enough_signal"}
 
-    reply, sufficient = generate_next_question(
-        skill.name, skill.rubric, transcript_of(session), session.question_count
-    )
+    return None
 
+
+def persist_interviewer_reply(
+    db: DbSession,
+    session: models.InterviewSession,
+    seq: int,
+    reply: str,
+    sufficient: bool,
+) -> dict:
+    """Log the interviewer's question and either end the session or continue."""
+    settings = get_settings()
     db.add(
         models.ConversationLog(
-            session_id=session.id, seq=next_seq + 1, role="interviewer", content=reply
+            session_id=session.id, seq=seq, role="interviewer", content=reply
         )
     )
 
@@ -108,6 +128,28 @@ def handle_candidate_message(
     session.question_count += 1
     db.commit()
     return {"reply": reply, "ended": False, "end_reason": None}
+
+
+def handle_candidate_message(
+    db: DbSession, session: models.InterviewSession, message: str
+) -> dict:
+    """Append candidate reply; either ask next question or end + evaluate.
+
+    Blocking single-shot path used by the REST API.
+    """
+    skill = session.skill
+
+    next_seq = append_candidate_message(db, session, message)
+
+    ended = precheck_turn(db, session)
+    if ended:
+        return ended
+
+    reply, sufficient = generate_next_question(
+        skill.name, skill.rubric, transcript_of(session), session.question_count
+    )
+
+    return persist_interviewer_reply(db, session, next_seq + 1, reply, sufficient)
 
 
 def force_end_session(db: DbSession, session: models.InterviewSession, reason: str = "time_up"):

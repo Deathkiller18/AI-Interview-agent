@@ -29,7 +29,9 @@ def start_session(payload: schemas.SessionStartRequest, db: DbSession = Depends(
         raise HTTPException(status_code=404, detail=f"Skill '{payload.skill_name}' not found")
 
     duration = payload.duration_minutes or settings.default_duration_minutes
-    session, opening = session_service.start_session(db, payload.user_id, skill, duration)
+    session, opening = session_service.start_session(
+        db, payload.user_id, skill, duration, voice=payload.voice
+    )
 
     return schemas.SessionStartResponse(
         session_id=session.id,

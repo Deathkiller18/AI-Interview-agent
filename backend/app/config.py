@@ -13,6 +13,13 @@ class Settings(BaseSettings):
 
     interviewer_model: str = "claude-opus-4-8"
     evaluator_model: str = "claude-opus-4-8"
+    # Voice turns are latency-bound, not reasoning-bound. Opus 4.8's adaptive
+    # thinking puts 6-18s of silence before the first spoken word, which wrecks
+    # a live call; a faster model answers in ~1-2s and conducting a
+    # conversational interview does not need the extra depth. Grading still
+    # uses evaluator_model, so scoring quality is untouched.
+    # Set VOICE_INTERVIEWER_MODEL to interviewer_model's value to opt out.
+    voice_interviewer_model: str = "claude-sonnet-5"
 
     default_duration_minutes: int = 15
     min_questions: int = 4
