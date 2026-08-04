@@ -55,7 +55,12 @@ export default function MicCheck({ lang, onLang, onReady, onUseText, onBack }) {
 
   const stt = useSpeechRecognition({
     lang,
+    // Snappier than the interview: here we only need to prove the mic works,
+    // and `dropFiller` is off so a plain "hello" still counts as a pass.
     silenceMs: 1200,
+    incompleteBonusMs: 400,
+    dropFiller: false,
+    getLevel: () => mic.levelRef.current,
     onTurn: (text) => setHeard(text),
   });
 

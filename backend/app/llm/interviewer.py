@@ -128,12 +128,21 @@ def generate_opening_question(
     messages = build_interviewer_messages(
         skill_name, rubric, history=[], question_count=0, voice_mode=voice_mode, model=model
     )
-    messages.append(
-        HumanMessage(
-            content="(The candidate has just joined the interview. Greet them in one short "
+    if voice_mode:
+        # The voice client plays its own scripted welcome and ready-check before
+        # this question is spoken, so greeting again here makes the interviewer
+        # say hello twice in a row.
+        instruction = (
+            "(The candidate has already been welcomed and has said they are ready. "
+            "Do NOT greet them again. Ask your opening question directly — make it "
+            "an easy, warm, open-ended one that lets them settle in.)"
+        )
+    else:
+        instruction = (
+            "(The candidate has just joined the interview. Greet them in one short "
             "sentence and ask your opening question.)"
         )
-    )
+    messages.append(HumanMessage(content=instruction))
     response = llm.invoke(messages)
     return _text(response).replace(SUFFICIENT_MARKER, "").strip()
 
