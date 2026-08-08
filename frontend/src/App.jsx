@@ -10,6 +10,19 @@ import { speechSynthesisSupported } from "./voice/useSpeechSynthesis";
 
 const voiceSupported = speechRecognitionSupported && speechSynthesisSupported;
 
+/** Group the catalog by `rubric.category` for the picker.
+ * The category is presentation metadata carried inside the rubric rather than a
+ * column, so a skill added through POST /skills without one still shows up. */
+function byCategory(skills) {
+  const groups = new Map();
+  for (const s of skills) {
+    const key = s.rubric?.category || "Other";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  return [...groups.entries()];
+}
+
 function StartScreen({ onStart, busy, error }) {
   const [userId, setUserId] = useState("demo-user-1");
   const [skills, setSkills] = useState([]);
@@ -26,6 +39,11 @@ function StartScreen({ onStart, busy, error }) {
       })
       .catch(() => {});
   }, []);
+
+  const selected = skills.find((s) => s.name === skillName);
+  // Only the topic names — never the scoring criteria, which would tell the
+  // candidate exactly what to perform.
+  const topics = (selected?.rubric?.topics || []).map((t) => t.name);
 
   const ModeCard = ({ value, icon, title, subtitle, disabled }) => (
     <button
@@ -61,16 +79,36 @@ function StartScreen({ onStart, busy, error }) {
 
       <label className="block text-sm font-medium text-slate-700 mb-1">Skill</label>
       <select
-        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm mb-4 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+        className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
         value={skillName}
         onChange={(e) => setSkillName(e.target.value)}
       >
-        {skills.map((s) => (
-          <option key={s.id} value={s.name}>
-            {s.name}
-          </option>
+        {byCategory(skills).map(([category, group]) => (
+          <optgroup key={category} label={category}>
+            {group.map((s) => (
+              <option key={s.id} value={s.name}>
+                {s.name}
+              </option>
+            ))}
+          </optgroup>
         ))}
       </select>
+      {topics.length > 0 && (
+        <div className="mt-2 mb-4">
+          <p className="text-xs text-slate-500 mb-1.5">You’ll be asked about</p>
+          <div className="flex flex-wrap gap-1.5">
+            {topics.map((t) => (
+              <span
+                key={t}
+                className="text-[11px] leading-none bg-slate-100 text-slate-600 rounded-full px-2 py-1"
+              >
+                {t}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      {topics.length === 0 && <div className="mb-4" />}
 
       <label className="block text-sm font-medium text-slate-700 mb-1">Duration (minutes)</label>
       <input
