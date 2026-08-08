@@ -163,6 +163,7 @@ export default function App() {
   const [remaining, setRemaining] = useState(0);
   const [result, setResult] = useState(null);
   const [lang, setLang] = useState("en-IN");
+  const [cameraEnabled, setCameraEnabled] = useState(false);
 
   const seconds = useCountdown(remaining);
 
@@ -271,9 +272,10 @@ export default function App() {
           lang={lang}
           onLang={setLang}
           onBack={() => setPhase("start")}
-          onReady={() =>
-            beginSession(pending.userId, pending.skillName, pending.duration, "voice")
-          }
+          onReady={(camEnabled) => {
+            setCameraEnabled(camEnabled);
+            beginSession(pending.userId, pending.skillName, pending.duration, "voice");
+          }}
           onUseText={() =>
             beginSession(pending.userId, pending.skillName, pending.duration, "text")
           }
@@ -313,6 +315,7 @@ export default function App() {
           <VoiceScreen
             sessionId={session.session_id}
             lang={lang}
+            cameraEnabled={cameraEnabled}
             onRemaining={setRemaining}
             onTranscript={(m) => setMessages((prev) => [...prev, m])}
             onEnded={(r) => {
